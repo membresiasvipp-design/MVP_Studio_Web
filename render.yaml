@@ -14,8 +14,8 @@ services:
         value: "600"
       - key: MAX_ACTIVE_JOBS
         value: "2"
-      - key: SESSION_DAYS
-        value: "90"
+      - key: MVP_PORTAL_SESSION_URL
+        value: https://studiomvpia.online/api/session-check
       - key: CONTROL_SCRIPT_URL
         sync: false
       - key: CONTROL_BACKEND_SECRET
