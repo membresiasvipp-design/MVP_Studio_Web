@@ -1,0 +1,19 @@
+name: Validar sintaxis de Stems MVP
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Comprobar backend FastAPI
+        run: python -m py_compile backend/main.py backend/control_client.py backend/mvsep_client.py backend/session_auth.py
+      - name: Comprobar interfaz
+        run: node --check public/app.js
