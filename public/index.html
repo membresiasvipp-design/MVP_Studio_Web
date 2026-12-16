@@ -6,39 +6,20 @@
   <meta name="theme-color" content="#090b14" />
   <meta name="description" content="MVP Studio IA - Extrae instrumental y voz desde tu audio." />
   <title>MVP Studio IA | Separación de Pistas con IA</title>
-  <link rel="stylesheet" href="/styles.css?v=auth2" />
+  <link rel="stylesheet" href="/herramientas/stems/styles.css?v=portal-20261216a" />
 </head>
 <body>
   <div class="bg-orb orb-a"></div><div class="bg-orb orb-b"></div>
   
   <section id="auth-screen" class="auth-screen">
-    <div class="auth-card">
-      <div class="auth-logo">MVP</div>
-      <span class="eyebrow">MVP STUDIO IA</span>
-      <h1>Iniciar sesión</h1>
-      <p>Ingresa con tu usuario y contraseña. Después de iniciar sesión, este dispositivo permanecerá conectado automáticamente.</p>
-
-      <form id="login-form" autocomplete="on">
-        <label class="field-label" for="login-user">Usuario</label>
-        <input id="login-user" name="username" type="text" autocomplete="username" spellcheck="false" required />
-
-        <label class="field-label" for="login-password">Contraseña</label>
-        <div class="password-wrap">
-          <input id="login-password" name="password" type="password" autocomplete="current-password" required />
-          <button id="toggle-password" type="button" class="password-toggle">Ver</button>
-        </div>
-
-        <div class="auth-remember">
-          <span>✓ La sesión se mantendrá iniciada automáticamente en este navegador.</span>
-        </div>
-
-        <button id="login-btn" class="primary-btn" type="submit">
-          <span>Iniciar sesión</span><span class="btn-arrow">→</span>
-        </button>
-        <p id="login-error" class="login-error hidden"></p>
-      </form>
-    </div>
-  </section>
+  <div class="auth-card" role="status">
+    <div class="auth-logo">MVP</div>
+    <span class="eyebrow">MVP STUDIO IA</span>
+    <h1>Comprobando acceso...</h1>
+    <p>Esta herramienta utiliza tu sesión de MVP Studio Voces. No necesitas volver a ingresar contraseñas.</p>
+    <a href="/" class="primary-btn" style="text-decoration:none">Volver al estudio</a>
+  </div>
+</section>
 
 <main class="shell hidden" id="app-shell">
     <header class="topbar">
@@ -51,7 +32,7 @@
         <div id="user-box" class="user-box hidden">
           <span id="user-name"></span>
           <span id="user-plan" class="user-plan"></span>
-          <button id="logout-btn" class="logout-btn" type="button">Cerrar sesión</button>
+          <a href="/" class="logout-btn" style="text-decoration:none">← Volver al estudio</a>
         </div>
       </div>
     </header>
@@ -321,6 +302,6 @@
   </main>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/app.js?v=auth2" defer></script>
+  <script src="/herramientas/stems/app.js?v=portal-20261216a" defer></script>
 </body>
 </html>
