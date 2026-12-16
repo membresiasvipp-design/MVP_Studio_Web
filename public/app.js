@@ -24,104 +24,38 @@ const els = {
   userBox:$("user-box"), userName:$("user-name"), userPlan:$("user-plan")
 };
 
-document.addEventListener("DOMContentLoaded", bootstrapAuth);
+document.addEventListener("DOMContentLoaded", bootstrapPortalSession);
 
-async function bootstrapAuth(){
-  bindAuth();
-  const remembered = localStorage.getItem("mvp_last_user") || "";
-  if(els.loginUser && remembered) els.loginUser.value = remembered;
-
-  try{
-    const r = await fetch("/api/auth/me", {cache:"no-store"});
-    const d = await r.json().catch(()=>({}));
-    if(r.ok && d.ok){
-      showApp(d.user || {});
-      return;
-    }
-  }catch(_){}
-
-  showLogin();
-}
-
-function bindAuth(){
-  els.loginForm?.addEventListener("submit", login);
-  els.logoutBtn?.addEventListener("click", logout);
-  els.togglePassword?.addEventListener("click", ()=>{
-    const isPassword = els.loginPassword.type === "password";
-    els.loginPassword.type = isPassword ? "text" : "password";
-    els.togglePassword.textContent = isPassword ? "Ocultar" : "Ver";
-  });
-}
-
-async function login(e){
-  e?.preventDefault();
-  const usuario = String(els.loginUser?.value || "").trim();
-  const password = String(els.loginPassword?.value || "");
-  if(!usuario || !password){
-    showLoginError("Ingresa usuario y contraseña.");
-    return;
-  }
-
-  els.loginBtn.disabled = true;
-  showLoginError("");
-  try{
-    const r = await fetch("/api/auth/login", {
-      method:"POST",
-      headers:{"content-type":"application/json"},
-      body:JSON.stringify({usuario,password})
+// Solo sesión heredada del estudio principal; no se piden contraseñas aquí.
+async function bootstrapPortalSession(){
+  try {
+    const response=await fetch("/herramientas/stems/api/auth/me",{
+      cache:"no-store",credentials:"same-origin"
     });
-    const d = await r.json().catch(()=>({}));
-    if(!r.ok || !d.ok) throw new Error(d.detail || d.message || "No se pudo iniciar sesión.");
-    localStorage.setItem("mvp_last_user", usuario);
-    els.loginPassword.value = "";
-    showApp(d.user || {usuario});
-  }catch(err){
-    showLoginError(err.message || "Usuario o contraseña incorrectos.");
-  }finally{
-    els.loginBtn.disabled = false;
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok || !data.ok) throw Error("Acceso no válido.");
+    showApp(data.user || {});
+  } catch (_) {
+    window.location.replace("/");
   }
-}
-
-async function logout(){
-  clearPoll();
-  if(state.xhr){ try{state.xhr.abort()}catch(_){} state.xhr=null; }
-  try{ await fetch("/api/auth/logout", {method:"POST"}); }catch(_){}
-  state.authenticated=false;
-  state.user=null;
-  state.taskId="";
-  showLogin();
-}
-
-function showLogin(){
-  state.authenticated=false;
-  els.appShell?.classList.add("hidden");
-  els.userBox?.classList.add("hidden");
-  els.authScreen?.classList.remove("hidden");
-  setTimeout(()=>els.loginUser?.focus(),50);
 }
 
 function showApp(user){
   state.authenticated=true;
-  state.user=user || {};
+  state.user=user||{};
   els.authScreen?.classList.add("hidden");
   els.appShell?.classList.remove("hidden");
   els.userBox?.classList.remove("hidden");
-  if(els.userName) els.userName.textContent = user?.usuario || "Usuario";
-  if(els.userPlan) els.userPlan.textContent = user?.plan || "PRO";
-  if(!state.appInitialized) initApp();
+  if(els.userName)els.userName.textContent=user?.usuario||"Usuario";
+  if(els.userPlan)els.userPlan.textContent=user?.plan||"MVP";
+  if(!state.appInitialized)initApp();
 }
 
-function showLoginError(message){
-  if(!els.loginError) return;
-  els.loginError.textContent = message || "";
-  els.loginError.classList.toggle("hidden", !message);
-}
-
-function sessionExpired(message="Tu sesión terminó. Inicia sesión nuevamente."){
+function sessionExpired(){
   clearPoll();
+  state.authenticated=false;
   state.taskId="";
-  showLogin();
-  showLoginError(message);
+  window.location.replace("/");
 }
 
 async function initApp(){
@@ -129,7 +63,7 @@ async function initApp(){
   state.appInitialized=true;
   bind();
   try{
-    const r=await fetch("/api/config",{cache:"no-store"}), d=await r.json();
+    const r=await fetch("/herramientas/stems/api/config",{cache:"no-store"}), d=await r.json();
     if(d.maxUploadBytes) state.maxBytes=Number(d.maxUploadBytes);
     if(d.maxYoutubeDurationSeconds) state.maxYoutubeSeconds=Number(d.maxYoutubeDurationSeconds);
     $("drop-zone").querySelector("small").textContent=`MP3 · WAV · FLAC · M4A · AAC · máximo ${(state.maxBytes/1024/1024).toFixed(0)} MB`;
@@ -197,8 +131,8 @@ async function start(){
   try{
     let taskId;
     if(state.mode==="file")taskId=await uploadFile();
-    else if(state.mode==="youtube")taskId=await startJson("/api/youtube",{url:els.youtubeUrl.value.trim(),model_id:+els.model.value,output_format:+els.format.value});
-    else taskId=await startJson("/api/link",{url:els.remoteUrl.value.trim(),model_id:+els.model.value,output_format:+els.format.value});
+    else if(state.mode==="youtube")taskId=await startJson("/herramientas/stems/api/youtube",{url:els.youtubeUrl.value.trim(),model_id:+els.model.value,output_format:+els.format.value});
+    else taskId=await startJson("/herramientas/stems/api/link",{url:els.remoteUrl.value.trim(),model_id:+els.model.value,output_format:+els.format.value});
     if(!taskId)throw new Error("No se recibió identificador de trabajo.");
     state.taskId=taskId;els.uploadWrap.classList.add("hidden");els.indeterminate.classList.remove("hidden");
     await poll();
@@ -208,7 +142,7 @@ function uploadFile(){
   return new Promise((resolve,reject)=>{
     const fd=new FormData();fd.append("file",state.file);fd.append("model_id",els.model.value);fd.append("output_format",els.format.value);
     const xhr=new XMLHttpRequest();state.xhr=xhr;const start=performance.now();
-    xhr.open("POST","/api/upload");xhr.responseType="json";
+    xhr.open("POST","/herramientas/stems/api/upload");xhr.responseType="json";
     setStatus("Subiendo a MVP Studio IA","Recibiendo tu audio temporalmente en Render…");els.uploadWrap.classList.remove("hidden");els.indeterminate.classList.add("hidden");
     xhr.upload.onprogress=e=>{if(!e.lengthComputable)return;const pct=e.loaded/e.total*100,sec=Math.max(.2,(performance.now()-start)/1000),speed=e.loaded/sec;
       els.uploadProgress.style.width=`${pct.toFixed(1)}%`;els.uploadPercent.textContent=`${Math.round(pct)}%`;els.uploadStats.textContent=`${formatBytes(e.loaded)} / ${formatBytes(e.total)} · ${formatBytes(speed)}/s`;
@@ -232,7 +166,7 @@ async function poll(){
   if(!state.taskId||state.cancelled||state.polling)return;
   state.polling=true;
   try{
-    const r=await fetch(`/api/task/${encodeURIComponent(state.taskId)}`,{cache:"no-store"}),d=await r.json().catch(()=>({}));
+    const r=await fetch(`/herramientas/stems/api/task/${encodeURIComponent(state.taskId)}`,{cache:"no-store"}),d=await r.json().catch(()=>({}));
     if(r.status===401){sessionExpired(d.detail||"Tu sesión terminó.");return;}
     if(!r.ok)throw new Error(d.detail||"No se pudo consultar el proceso.");
     renderTask(d);
@@ -265,7 +199,7 @@ function mediaKind(u){const e=ext(u);return["mp3","wav","wave","flac","m4a","aac
 async function cancel(){
   state.cancelled=true;clearPoll();
   if(state.xhr){state.xhr.abort();state.xhr=null;resetAfterCancel("Subida cancelada.");return}
-  if(state.taskId){try{const r=await fetch(`/api/cancel/${encodeURIComponent(state.taskId)}`,{method:"POST"});if(r.status===401){sessionExpired();return;}}catch{}}
+  if(state.taskId){try{const r=await fetch(`/herramientas/stems/api/cancel/${encodeURIComponent(state.taskId)}`,{method:"POST"});if(r.status===401){sessionExpired();return;}}catch{}}
   resetAfterCancel("Cancelación solicitada.");
 }
 function resetAfterCancel(msg){state.taskId="";state.cancelled=false;els.progressSection.classList.add("hidden");els.indeterminate.classList.add("hidden");els.uploadWrap.classList.add("hidden");refresh();toast(msg)}
