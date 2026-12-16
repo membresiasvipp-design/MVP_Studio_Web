@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import urllib.error
-import urllib.request
+import hashlib
+import hmac
 import os
 import shutil
 import tempfile
@@ -80,47 +79,40 @@ def normalized_format(output_format: int) -> int:
     return output_format if output_format in OUTPUT_FORMATS else 2
 
 
-PORTAL_SESSION_URL = os.getenv(
-    "MVP_PORTAL_SESSION_URL",
-    "https://studiomvpia.online/api/session-check",
-)
-
-
-def _check_studio_token(token: str) -> dict:
-    data = json.dumps({"token": token}).encode("utf-8")
-    call = urllib.request.Request(
-        PORTAL_SESSION_URL,
-        data=data,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(call, timeout=7) as response:
-        result = json.loads(response.read(8192).decode("utf-8"))
-    if not isinstance(result, dict) or not result.get("success") or not result.get("username"):
-        raise PermissionError("Tu sesión de MVP Studio Voces no es válida.")
-    return {
-        "sub": str(result["username"]).strip().lower(),
-        "credits": result.get("credits", 0),
-    }
+# Se autentica con una prueba firmada y temporal emitida solamente por
+# MVP Studio Voces, después de verificar allí la cookie y la sesión activa.
+# El servicio de stems original tiene su propio inicio de sesión y no se toca.
+STEMS_GATEWAY_SECRET = os.getenv("STEMS_GATEWAY_SECRET", "").strip()
 
 
 async def session_payload(request: Request) -> dict:
     cached = getattr(request.state, "mvp_portal_session", None)
     if cached:
         return cached
-    token = str(request.cookies.get("mvp_studio_session", "")).strip()
-    if not token or len(token) > 160:
-        raise HTTPException(status_code=401, detail="Inicia sesión en MVP Studio Voces.")
-    try:
-        user = await asyncio.to_thread(_check_studio_token, token)
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            raise HTTPException(status_code=401, detail="Tu sesión terminó o fue reemplazada.") from exc
-        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión del estudio.") from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión del estudio.") from exc
+
+    if not STEMS_GATEWAY_SECRET:
+        raise HTTPException(status_code=503, detail="Conexión protegida de stems sin configurar.")
+
+    username = str(request.headers.get("x-mvp-user", "")).strip().lower()
+    raw_ts = str(request.headers.get("x-mvp-timestamp", "")).strip()
+    signature = str(request.headers.get("x-mvp-signature", "")).strip().lower()
+    if not username or len(username) > 128 or "\n" in username or "\r" in username:
+        raise HTTPException(status_code=401, detail="Debes iniciar sesión en MVP Studio Voces.")
+    if len(raw_ts) != 10 or not raw_ts.isdecimal() or len(signature) != 64:
+        raise HTTPException(status_code=401, detail="Autorización de stems no válida.")
+
+    timestamp = int(raw_ts)
+    if abs(time.time() - timestamp) > 70:
+        raise HTTPException(status_code=401, detail="La autorización temporal ha caducado.")
+
+    message = f"mvp-stems-v1|{username}|{raw_ts}".encode("utf-8")
+    expected = hmac.new(
+        STEMS_GATEWAY_SECRET.encode("utf-8"), message, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=401, detail="Firma de autorización no válida.")
+
+    user = {"sub": username}
     request.state.mvp_portal_session = user
     return user
 
@@ -140,8 +132,8 @@ async def only_studio_users(request: Request, call_next):
     try:
         await session_payload(request)
     except HTTPException as exc:
-        if request.method == "GET" and not path.startswith("/api/"):
-            return RedirectResponse("https://studiomvpia.online/", status_code=302)
+        # Sin redirecciones externas: el gateway del portal puede conservar
+        # el código de error, sin transformarlo accidentalmente en HTTP 502.
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
     return await call_next(request)
 
