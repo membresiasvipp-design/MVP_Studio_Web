@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import urllib.error
+import urllib.request
 import os
 import shutil
 import tempfile
@@ -11,12 +14,11 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.control_client import ControlClient
 from backend.mvsep_client import MvsepClient
-from backend.session_auth import COOKIE_NAME, create_session, parse_session
 from backend.youtube_downloader import download_youtube, probe_youtube
 
 APP_NAME = os.getenv("APP_NAME", "MVP Studio IA")
@@ -78,33 +80,70 @@ def normalized_format(output_format: int) -> int:
     return output_format if output_format in OUTPUT_FORMATS else 2
 
 
-def session_payload(request: Request) -> dict:
-    token = request.cookies.get(COOKIE_NAME, "")
-    payload = parse_session(token)
-    if not payload:
-        raise HTTPException(status_code=401, detail="Inicia sesión para continuar.")
-    return payload
+PORTAL_SESSION_URL = os.getenv(
+    "MVP_PORTAL_SESSION_URL",
+    "https://studiomvpia.online/api/session-check",
+)
+
+
+def _check_studio_token(token: str) -> dict:
+    data = json.dumps({"token": token}).encode("utf-8")
+    call = urllib.request.Request(
+        PORTAL_SESSION_URL,
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(call, timeout=7) as response:
+        result = json.loads(response.read(8192).decode("utf-8"))
+    if not isinstance(result, dict) or not result.get("success") or not result.get("username"):
+        raise PermissionError("Tu sesión de MVP Studio Voces no es válida.")
+    return {
+        "sub": str(result["username"]).strip().lower(),
+        "credits": result.get("credits", 0),
+    }
+
+
+async def session_payload(request: Request) -> dict:
+    cached = getattr(request.state, "mvp_portal_session", None)
+    if cached:
+        return cached
+    token = str(request.cookies.get("mvp_studio_session", "")).strip()
+    if not token or len(token) > 160:
+        raise HTTPException(status_code=401, detail="Inicia sesión en MVP Studio Voces.")
+    try:
+        user = await asyncio.to_thread(_check_studio_token, token)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise HTTPException(status_code=401, detail="Tu sesión terminó o fue reemplazada.") from exc
+        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión del estudio.") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="No se pudo verificar la sesión del estudio.") from exc
+    request.state.mvp_portal_session = user
+    return user
 
 
 async def authenticated_user(request: Request, revalidate: bool = False) -> dict:
-    payload = session_payload(request)
-    username = str(payload.get("sub") or "").strip().lower()
-    user = {
-        "usuario": username,
-        "id": str(payload.get("uid") or ""),
-        "plan": str(payload.get("plan") or "PRO"),
-    }
-    if revalidate:
-        try:
-            user = await asyncio.to_thread(control.validate_user, username)
-        except PermissionError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=503,
-                detail=f"No se pudo validar tu cuenta: {exc}",
-            ) from exc
-    return user
+    payload = await session_payload(request)
+    return {"usuario": payload["sub"], "id": payload["sub"], "plan": "MVP Studio Voces"}
+
+
+@app.middleware("http")
+async def only_studio_users(request: Request, call_next):
+    path = request.url.path
+    if path == "/api/health":
+        return await call_next(request)
+    if path.startswith("/api/auth/login") or path.startswith("/api/auth/logout"):
+        return JSONResponse({"detail": "Accede desde MVP Studio Voces."}, status_code=410)
+    try:
+        await session_payload(request)
+    except HTTPException as exc:
+        if request.method == "GET" and not path.startswith("/api/"):
+            return RedirectResponse("https://studiomvpia.online/", status_code=302)
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    return await call_next(request)
 
 
 def ensure_task_owner(task_id: str, username: str) -> dict:
@@ -240,82 +279,13 @@ def run_youtube(task_id: str, url: str, model_id: int, output_format: int):
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-@app.post("/api/auth/login")
-async def auth_login(request: Request):
-    payload = await request.json()
-    username = str(payload.get("usuario") or "").strip().lower()
-    password = str(payload.get("password") or "")
-
-    if not username or not password:
-        raise HTTPException(status_code=400, detail="Ingresa usuario y contraseña.")
-
-    try:
-        user = await asyncio.to_thread(control.login, username, password)
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"No se pudo conectar con el sistema de usuarios: {exc}",
-        ) from exc
-
-    token, max_age = create_session(user)
-    response = JSONResponse({
-        "ok": True,
-        "user": {
-            "usuario": user.get("usuario"),
-            "plan": user.get("plan", "PRO"),
-            "fecha_vence": user.get("fecha_vence", ""),
-        },
-    })
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=token,
-        max_age=max_age,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        path="/",
-    )
-    return response
-
-
+# Sin formulario ni sesiones independientes: el acceso lo controla el portal.
 @app.get("/api/auth/me")
 async def auth_me(request: Request):
-    user = await authenticated_user(request, revalidate=True)
-    token, max_age = create_session(user)
-    response = JSONResponse({
-        "ok": True,
-        "user": {
-            "usuario": user.get("usuario"),
-            "plan": user.get("plan", "PRO"),
-            "fecha_vence": user.get("fecha_vence", ""),
-        },
-    })
-    # Sesión deslizante: cada visita válida renueva otros 90 días.
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=token,
-        max_age=max_age,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        path="/",
-    )
-    return response
-
-
-@app.post("/api/auth/logout")
-def auth_logout():
-    response = JSONResponse({"ok": True})
-    response.delete_cookie(
-        key=COOKIE_NAME,
-        path="/",
-        secure=True,
-        httponly=True,
-        samesite="lax",
-    )
-    return response
+    user = await authenticated_user(request)
+    return {"ok": True, "user": {
+        "usuario": user["usuario"], "plan": "MVP", "fecha_vence": ""
+    }}
 
 
 @app.get("/api/health")
@@ -444,8 +414,8 @@ async def link_job(request: Request):
 
 
 @app.get("/api/task/{task_id}")
-def task_status(request: Request, task_id: str):
-    payload = session_payload(request)
+async def task_status(request: Request, task_id: str):
+    payload = await session_payload(request)
     username = str(payload.get("sub") or "").strip().lower()
     ensure_task_owner(task_id, username)
     item = task_snapshot(task_id)
@@ -455,8 +425,8 @@ def task_status(request: Request, task_id: str):
 
 
 @app.post("/api/cancel/{task_id}")
-def cancel_task(request: Request, task_id: str):
-    payload = session_payload(request)
+async def cancel_task(request: Request, task_id: str):
+    payload = await session_payload(request)
     username = str(payload.get("sub") or "").strip().lower()
     ensure_task_owner(task_id, username)
     with tasks_lock:
